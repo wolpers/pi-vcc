@@ -7,6 +7,7 @@ import { getSessionGlobalIndexById } from "../core/global-indices";
 import { isSkippedCustom, toLiveMessage, toLlmSafe, toSummaryMessage } from "../core/summary-messages";
 import { parseKeepAndPrompt, PI_VCC_COMPACT_INSTRUCTION } from "../core/compact-args";
 import { loadSettings, type PiVccSettings } from "../core/settings";
+import { restoreToolGroups, selectToolGroups } from "../core/preserve-tools";
 import { calibrateCharsPerToken, estimateMessageContentChars, estimateMessageContentTokens, estimateTokensFromChars } from "../core/token-estimate";
 import type { PiVccCompactionDetails } from "../details";
 import type { CompactionReason } from "../types";
@@ -462,11 +463,19 @@ const REASON_MESSAGES: Record<OwnCutCancelReason, string> = {
 export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
   // Filter old auto-continue markers out of the LLM context payload (matched by
   // customType ONLY); see AUTO_CONTINUE_CUSTOM_TYPE.
-  pi.on("context", (event) => {
+  pi.on("context", (event, ctx) => {
     const messages = event.messages.filter((message) => {
       if (message.role !== "custom") return true;
       return message.customType !== AUTO_CONTINUE_CUSTOM_TYPE;
     });
+    const summaryIndex = messages.findIndex((message) => message.role === "compactionSummary");
+    const branch = summaryIndex >= 0 ? ctx?.sessionManager?.getBranch?.() : undefined;
+    const compaction = branch && [...branch].reverse().find((entry) => entry.type === "compaction");
+    const details = compaction?.details as PiVccCompactionDetails | undefined;
+    if (branch && summaryIndex >= 0 && details?.compactor === "pi-vcc" && details.preservedToolGroups?.length) {
+      messages.splice(summaryIndex + 1, 0, ...restoreToolGroups(branch, details.preservedToolGroups));
+      return { messages };
+    }
     if (messages.length !== event.messages.length) return { messages };
   });
 
@@ -593,16 +602,27 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     }
 
     pendingFollowUpPrompt = followUpPrompt;
+    const previousCompaction = [...branchEntries].reverse().find((entry) => entry.type === "compaction");
+    const previousDetails = previousCompaction?.details as PiVccCompactionDetails | undefined;
+    const previousGroups = previousDetails?.compactor === "pi-vcc" ? previousDetails.preservedToolGroups ?? [] : [];
+    const newGroups = selectToolGroups(ownCut.messages, ownCut.selectedIds, settings.preserveTools);
+    if (!newGroups) {
+      pendingFollowUpPrompt = null;
+      ctx.ui.notify("pi-vcc: Cannot compact an incomplete preserved tool call.", "warning");
+      return { cancel: true };
+    }
+    const preservedToolGroups = [...previousGroups, ...newGroups];
+    const preservedIds = new Set(newGroups.flat());
     // Filter user-declared customTypes right before summarizer input
     // (skipCustomTypes). Cut selection, token calibration, firstKeptEntryId
     // and kept-user-turn counting are already fixed upstream — this only
     // changes what the summarizer sees. The pair must stay aligned.
     let agentMessages = ownCut.messages;
     let agentSelectedIds = ownCut.selectedIds;
-    if (settings.skipCustomTypes.length > 0) {
+    if (settings.skipCustomTypes.length > 0 || preservedIds.size > 0) {
       const pairs = agentMessages
         .map((m: any, i: number) => ({ m, id: agentSelectedIds[i] }))
-        .filter(({ m }: any) => !isSkippedCustom(m, settings.skipCustomTypes));
+        .filter(({ m, id }: any) => !preservedIds.has(id) && !isSkippedCustom(m, settings.skipCustomTypes));
       agentMessages = pairs.map((p: any) => p.m);
       agentSelectedIds = pairs.map((p: any) => p.id);
     }
@@ -624,13 +644,18 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const keptEntries = keptIdx >= 0
       ? (branchEntries as any[]).slice(keptIdx).filter((e: any) => e.type === "message")
       : [];
+    const preservedMessages = restoreToolGroups(branchEntries, preservedToolGroups);
     const keptChars = keptEntries.reduce(
       (sum: number, e: any) => sum + estimateMessageContentChars(e.message?.content),
+      0,
+    ) + preservedMessages.reduce(
+      (sum, message) => sum + (message.role === "assistant" || message.role === "toolResult"
+        ? estimateMessageContentChars(message.content) : 0),
       0,
     );
     lastStats = {
       summarized: agentMessages.length,
-      kept: keptEntries.length,
+      kept: keptEntries.length + preservedMessages.length,
       keptUserTurns: ownCut.keptUserTurns,
       totalUserTurns: ownCut.totalUserTurns,
       requestedKeepUserTurns: ownCut.requestedKeepUserTurns,
@@ -717,6 +742,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       sections: [...summary.matchAll(/^\[(.+?)\]/gm)].map((m) => m[1]),
       sourceMessageCount: agentMessages.length,
       previousSummaryUsed: Boolean(preparation.previousSummary),
+      ...(preservedToolGroups.length ? { preservedToolGroups } : {}),
       reason,
       willRetry,
     };

@@ -4,6 +4,10 @@ All notable changes to `@sting8k/pi-vcc` are documented in this file.
 
 ## [Unreleased]
 
+### Features
+
+- **`preserveTools`** keeps configured tool calls and their results intact in context across pi-vcc compactions.
+
 ## [0.13.1]
 
 ### Features

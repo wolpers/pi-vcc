@@ -6,6 +6,7 @@ export interface PiVccCompactionDetails {
   sections: string[];
   sourceMessageCount: number;
   previousSummaryUsed: boolean;
+  preservedToolGroups?: string[][];
   reason?: CompactionReason;
   willRetry?: boolean;
 }
