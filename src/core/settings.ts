@@ -49,6 +49,8 @@ export interface PiVccSettings {
    * counting are all unaffected.
    */
   skipCustomTypes: string[];
+  /** Tool names whose calls and results remain in context across compactions. */
+  preserveTools: string[];
   /**
    * Commands whose bash invocations are kept in a "[Tracked Commands]" section,
    * e.g. `["ssh", "kubectl"]`, `["psql"]`, or a prefix like `"gh pr"`. Each
@@ -67,6 +69,7 @@ export const DEFAULT_SETTINGS: PiVccSettings = {
   debug: false,
   skipForProviders: [],
   skipCustomTypes: [],
+  preserveTools: [],
   trackCommands: [],
 };
 
@@ -90,6 +93,7 @@ export function loadSettings(): PiVccSettings {
   // where .includes becomes substring matching) into the provider check.
   merged.skipForProviders = coerceStringArray(parsed.skipForProviders);
   merged.skipCustomTypes = coerceStringArray(parsed.skipCustomTypes);
+  merged.preserveTools = coerceStringArray(parsed.preserveTools);
   // Blank names would match every command; duplicates would repeat lines.
   merged.trackCommands = [
     ...new Set(coerceStringArray(parsed.trackCommands).map((s) => s.trim()).filter(Boolean)),
